@@ -153,7 +153,25 @@
     <WriteLinesToFile File="$(PublishDir)Skyworks.ScreenSaver.deployment" Lines="Skyworks.ScreenSaver self-contained win-x64" Overwrite="true" Condition="'$(SelfContained)' == 'true' And '$(PublishSingleFile)' == 'true' And '$(RuntimeIdentifier)' == 'win-x64'" />
     <Delete Files="$(PublishDir)Skyworks.ScreenSaver.deployment" Condition="'$(SelfContained)' != 'true' Or '$(PublishSingleFile)' != 'true' Or '$(RuntimeIdentifier)' != 'win-x64'" />
   </Target>
+  <Target Name="CreateScreenSaverCopy" AfterTargets="Publish">
+    <Copy SourceFiles="$(PublishDir)$(AssemblyName).exe"
+          DestinationFiles="$(PublishDir)$(AssemblyName).scr"
+          Condition="Exists('$(PublishDir)$(AssemblyName).exe')" />
+  </Target>
   <Target Name="CreateDevelopmentScreenSaver" AfterTargets="Build">
     <Copy SourceFiles="$(TargetDir)$(AssemblyName).exe" DestinationFiles="$(TargetDir)$(AssemblyName).scr" />
+  </Target>
+  <Target Name="InstallScreenSaver" AfterTargets="CreateScreenSaver" Condition="'$(InstallScreenSaver)' == 'true'">
+    <Exec Command="powershell -NoProfile -Command &quot;if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 1 }&quot;"
+          IgnoreExitCode="true">
+      <Output TaskParameter="ExitCode" PropertyName="IsElevatedExitCode" />
+    </Exec>
+    <Error Condition="'$(IsElevatedExitCode)' != '0'" Text="InstallScreenSaver requires an elevated (Run as administrator) shell because it writes to $(SystemRoot)\System32." />
+    <Exec Command="taskkill /F /IM $(AssemblyName).scr /T" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" StandardOutputImportance="low" StandardErrorImportance="low" />
+    <Exec Command="taskkill /F /IM $(AssemblyName).exe /T" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true" StandardOutputImportance="low" StandardErrorImportance="low" />
+    <Copy SourceFiles="$(PublishDir)$(AssemblyName).scr"
+          DestinationFolder="$(SystemRoot)\System32"
+          Retries="3"
+          RetryDelayMilliseconds="500" />
   </Target>
 </Project>

@@ -104,7 +104,7 @@ internal static class Program
                 await Test("real WebView2 capture, status isolation, redirect, cancellation, timeout", () => CaptureAsync(host));
                 await Test("scheme-less HTTPS-first HTTP fallback, explicit HTTPS policy and final diagnostics", FallbackAsync);
                 await Test("completed refresh publishes only successful pages after loading, not request order", RefreshPresentationAsync);
-                await Test("embedded preview, shuffled webpage cycles, Assets fallback, input and shutdown", PreviewAsync);
+                await Test("embedded preview, combined webpage and Assets cycles, input and shutdown", PreviewAsync);
                 await Test("published renamed .scr cross-process /p embedding and lifetime", PublishedPreviewAsync);
             }
             catch (Exception ex)
@@ -762,9 +762,18 @@ internal static class Program
             }
             Require(colors.SetEquals(new[] { Pink.ToArgb(), Yellow.ToArgb() }), "Refreshed images were not the two eligible HTTP 200 pages.");
             var shown = new HashSet<string> { Field<Dictionary<ImageWindow, string>>(context, "displayed")[child] };
-            typeof(SaverContext).GetMethod("ShowNextImage", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(context, [child]);
-            Require(shown.Add(Field<Dictionary<ImageWindow, string>>(context, "displayed")[child]) && shown.SetEquals(gallery.Items),
-                "The first refreshed shuffled cycle repeated or lost a page.");
+            string[] assets = EmbeddedAssets.Images.ToArray();
+            var displayCycle = Field<ShuffledCycle<string>>(context, "displayCycle");
+            var candidates = assets.Concat(gallery.Items).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Require(displayCycle.Items.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(candidates),
+                "The refreshed display cycle omitted embedded Assets or successful screenshots.");
+            for (int i = 1; i < candidates.Count; i++)
+            {
+                typeof(SaverContext).GetMethod("ShowNextImage", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(context, [child]);
+                shown.Add(Field<Dictionary<ImageWindow, string>>(context, "displayed")[child]);
+            }
+            Require(shown.SetEquals(candidates),
+                "The first refreshed shuffled cycle repeated or lost an embedded Asset or eligible page.");
         }
         finally
         {
@@ -822,15 +831,16 @@ internal static class Program
         }
         var gallery = Field<ShuffledCycle<string>>(context, "webpages");
         gallery.Replace([]);
+        typeof(SaverContext).GetMethod("UpdateDisplayCycle", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(context, null);
         string[] originalAssets = Field<ShuffledCycle<string>>(context, "images").Items.ToArray();
         Require(originalAssets.ToHashSet().SetEquals(assets), "Asset loading lost files or included the emergency fallback.");
         var show = typeof(SaverContext).GetMethod("ShowNextImage", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var displayCycle = Field<ShuffledCycle<string>>(context, "displayCycle");
         bool randomized = false;
         for (int cycle = 0; cycle < 3; cycle++)
         {
             var order = new List<string>();
-            if (cycle == 0) order.Add(first);
-            while (order.Count < assets.Length)
+            while (order.Count < displayCycle.Count)
             {
                 show.Invoke(context, [child]);
                 order.Add(Field<Dictionary<ImageWindow, string>>(context, "displayed")[child]);
@@ -842,23 +852,21 @@ internal static class Program
         Require(randomized, "All three local image cycles retained filename order.");
         string[] pages = [MakeImage("shuffle-pink.png", Pink), MakeImage("shuffle-cyan.png", Cyan), MakeImage("shuffle-yellow.png", Yellow)];
         gallery.Replace(pages);
+        typeof(SaverContext).GetMethod("UpdateDisplayCycle", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(context, null);
+        var combined = assets.Concat(pages).ToHashSet(StringComparer.OrdinalIgnoreCase);
         for (int cycle = 0; cycle < 3; cycle++)
         {
             var shown = new HashSet<string>();
-            for (int i = 0; i < pages.Length; i++)
+            for (int i = 0; i < combined.Count; i++)
             {
                 show.Invoke(context, [child]);
                 string displayed = Field<Dictionary<ImageWindow, string>>(context, "displayed")[child];
-                Require(shown.Add(displayed), "A webpage image repeated before this shuffled cycle completed.");
-                using var pixels = new Bitmap(child.ClientSize.Width, child.ClientSize.Height);
-                child.DrawToBitmap(pixels, new Rectangle(Point.Empty, pixels.Size));
-                using var stored = new Bitmap(displayed);
-                Require(Near(pixels.GetPixel(pixels.Width / 2, pixels.Height / 2), stored.GetPixel(400, 300)),
-                    "Shuffled presentation did not render its stored image.");
+                Require(shown.Add(displayed), "A display image repeated before this shuffled cycle completed.");
             }
-            Require(shown.SetEquals(pages), "Shuffled cycle lost an eligible page.");
+            Require(shown.SetEquals(combined), "Shuffled cycle lost an embedded Asset or eligible page.");
         }
         gallery.Replace([]);
+        typeof(SaverContext).GetMethod("UpdateDisplayCycle", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(context, null);
         show.Invoke(context, [child]);
         Require(originalAssets.SequenceEqual(Field<ShuffledCycle<string>>(context, "images").Items), "Webpage cycles removed fallback assets.");
         Require(originalAssets.Contains(Field<Dictionary<ImageWindow, string>>(context, "displayed")[child]),

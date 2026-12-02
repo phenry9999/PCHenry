@@ -6,23 +6,18 @@ namespace Skyworks.ScreenSaver;
 
 public sealed record CapturedPage(string FilePath, Uri DocumentUri);
 
-public sealed class CaptureService : IDisposable
-{
+public sealed class CaptureService : IDisposable {
     private sealed record AttemptResult(CapturedPage? Page, string Outcome);
-    private sealed class CaptureWindow : Form
-    {
+    private sealed class CaptureWindow : Form {
         protected override bool ShowWithoutActivation => true;
-        protected override CreateParams CreateParams
-        {
-            get
-            {
+        protected override CreateParams CreateParams {
+            get {
                 var parameters = base.CreateParams;
                 parameters.ExStyle |= 0x08000000 | 0x00000080; // NOACTIVATE | TOOLWINDOW
                 return parameters;
             }
         }
-        public CaptureWindow()
-        {
+        public CaptureWindow() {
             AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -41,8 +36,7 @@ public sealed class CaptureService : IDisposable
     private bool disposed;
     public string CacheDirectory { get; }
 
-    public CaptureService(DiagnosticLog log)
-    {
+    public CaptureService(DiagnosticLog log) {
         this.log = log;
         CacheDirectory = Path.Combine(Path.GetTempPath(), "Skyworks.ScreenSaver", "Screenshots");
         profilePath = Path.Combine(Path.GetTempPath(), "Skyworks.ScreenSaver", "Profiles", Guid.NewGuid().ToString("N"));
@@ -56,18 +50,15 @@ public sealed class CaptureService : IDisposable
     public async Task<string?> CaptureAsync(Uri url, Size viewport, TimeSpan timeout, CancellationToken cancellation) =>
         (await CaptureAttemptAsync(url, viewport, timeout, cancellation)).Page?.FilePath;
 
-    public async Task<CapturedPage?> CaptureTargetAsync(LinkTarget target, Size viewport, TimeSpan timeout, CancellationToken cancellation)
-    {
+    public async Task<CapturedPage?> CaptureTargetAsync(LinkTarget target, Size viewport, TimeSpan timeout, CancellationToken cancellation) {
         var outcomes = new List<string>();
-        for (int i = 0; i < target.Attempts.Count; i++)
-        {
+        for (int i = 0; i < target.Attempts.Count; i++) {
             cancellation.ThrowIfCancellationRequested();
             Uri url = target.Attempts[i];
             if (i > 0) log.Write($"HTTPS was not eligible for {target.Source}; trying unencrypted HTTP as permitted for this scheme-less entry.");
             var result = await CaptureAttemptAsync(url, viewport, timeout, cancellation);
             outcomes.Add($"{url}: {result.Outcome}");
-            if (result.Page is not null)
-            {
+            if (result.Page is not null) {
                 if (i > 0) log.Write($"HTTP fallback succeeded for scheme-less entry {target.Source}; final main document HTTP 200.");
                 return result.Page;
             }
@@ -76,19 +67,16 @@ public sealed class CaptureService : IDisposable
         return null;
     }
 
-    private async Task<AttemptResult> CaptureAttemptAsync(Uri url, Size viewport, TimeSpan timeout, CancellationToken cancellation)
-    {
+    private async Task<AttemptResult> CaptureAttemptAsync(Uri url, Size viewport, TimeSpan timeout, CancellationToken cancellation) {
         await serial.WaitAsync(cancellation);
-        try
-        {
+        try {
             ObjectDisposedException.ThrowIf(disposed, this);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             deadline.CancelAfter(timeout);
             var token = deadline.Token;
             window.ClientSize = new Size(Math.Clamp(viewport.Width, 320, 3840), Math.Clamp(viewport.Height, 240, 2160));
             if (!window.Visible) window.Show();
-            if (browser.CoreWebView2 is null)
-            {
+            if (browser.CoreWebView2 is null) {
                 if (environmentTask is null || environmentTask.IsFaulted)
                     environmentTask = CoreWebView2Environment.CreateAsync(null, profilePath);
                 var environment = await environmentTask.WaitAsync(token);
@@ -107,18 +95,15 @@ public sealed class CaptureService : IDisposable
             var core = browser.CoreWebView2 ?? throw new InvalidOperationException("WebView2 is not initialized.");
             var completed = new TaskCompletionSource<CoreWebView2NavigationCompletedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
             ulong? navigationId = null;
-            EventHandler<CoreWebView2NavigationStartingEventArgs> starting = (_, e) =>
-            {
+            EventHandler<CoreWebView2NavigationStartingEventArgs> starting = (_, e) => {
                 navigationId = e.NavigationId;
             };
-            EventHandler<CoreWebView2NavigationCompletedEventArgs> finished = (_, e) =>
-            {
+            EventHandler<CoreWebView2NavigationCompletedEventArgs> finished = (_, e) => {
                 if (e.NavigationId == navigationId) completed.TrySetResult(e);
             };
             core.NavigationStarting += starting;
             core.NavigationCompleted += finished;
-            try
-            {
+            try {
                 core.Navigate(url.AbsoluteUri);
                 var result = await completed.Task.WaitAsync(token);
                 // NavigationCompleted's status is authoritative for the main frame, never iframe/subresource responses.
@@ -138,10 +123,8 @@ public sealed class CaptureService : IDisposable
                     """).WaitAsync(token);
                 var renderDeadline = DateTime.UtcNow.AddSeconds(5);
                 bool ready = false;
-                while (DateTime.UtcNow < renderDeadline)
-                {
-                    if (await core.ExecuteScriptAsync("window.__skyworksReady === true && document.readyState === 'complete'").WaitAsync(token) == "true")
-                    {
+                while (DateTime.UtcNow < renderDeadline) {
+                    if (await core.ExecuteScriptAsync("window.__skyworksReady === true && document.readyState === 'complete'").WaitAsync(token) == "true") {
                         ready = true;
                         break;
                     }
@@ -160,8 +143,7 @@ public sealed class CaptureService : IDisposable
                 // The asynchronous operation owns the stream even when its caller times out.
                 var save = SaveCaptureAsync(core, partial, destination, () => navigationId == result.NavigationId, token);
                 try { return new AttemptResult(new CapturedPage(await save.WaitAsync(token), document), "final main HTTP 200; rendered screenshot stored"); }
-                catch (OperationCanceledException)
-                {
+                catch (OperationCanceledException) {
                     browser.Dispose();
                     browser = new WebView2 { Dock = DockStyle.Fill };
                     window.Controls.Add(browser);
@@ -169,41 +151,32 @@ public sealed class CaptureService : IDisposable
                     throw;
                 }
             }
-            finally
-            {
-                if (!disposed)
-                {
-                    try
-                    {
+            finally {
+                if (!disposed) {
+                    try {
                         core.Stop();
                         core.NavigationStarting -= starting;
                         core.NavigationCompleted -= finished;
                     }
-                    catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
-                    { log.Write("Browser was disposed during cancellation.", ex); }
+                    catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException) { log.Write("Browser was disposed during cancellation.", ex); }
                 }
             }
         }
-        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
-        {
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) {
             string outcome = $"timed out after {timeout.TotalSeconds} seconds";
             log.Write($"Capture attempt for {url} {outcome}.");
             return new AttemptResult(null, outcome);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
+        catch (Exception ex) when (ex is not OperationCanceledException) {
             log.Write($"Capture attempt failed for {url}; retaining existing images.", ex);
             return new AttemptResult(null, ex.Message);
         }
         finally { serial.Release(); }
     }
 
-    private async Task<string> SaveCaptureAsync(CoreWebView2 core, string partial, string destination, Func<bool> sameDocument, CancellationToken token)
-    {
-        try
-        {
-            await using (var output = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
+    private async Task<string> SaveCaptureAsync(CoreWebView2 core, string partial, string destination, Func<bool> sameDocument, CancellationToken token) {
+        try {
+            await using (var output = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
                 await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, output);
                 token.ThrowIfCancellationRequested();
                 await output.FlushAsync(token);
@@ -214,34 +187,27 @@ public sealed class CaptureService : IDisposable
             log.Write($"Stored verified HTTP 200 screenshot: {destination}");
             return destination;
         }
-        finally
-        {
+        finally {
             try { if (File.Exists(partial)) File.Delete(partial); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log.Write("Incomplete capture cleanup failed.", ex); }
         }
     }
 
-    private async Task ObserveAbandonedCaptureAsync(Task<string> save)
-    {
+    private async Task ObserveAbandonedCaptureAsync(Task<string> save) {
         try { await save; }
         catch (Exception ex) { log.Write("Cancelled native capture finished.", ex); }
     }
 
-    public void CleanupCache(IReadOnlySet<string> retained)
-    {
-        try
-        {
+    public void CleanupCache(IReadOnlySet<string> retained, int maxFiles = 200) {
+        try {
             var files = new DirectoryInfo(CacheDirectory).GetFiles("*.png").OrderByDescending(f => f.LastWriteTimeUtc).ToArray();
             foreach (var file in files.Select((file, index) => (file, index)))
-                if (!retained.Contains(file.file.FullName) && (file.index >= 200 || file.file.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-7)))
-                {
+                if (!retained.Contains(file.file.FullName) && (file.index >= maxFiles || file.file.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-7))) {
                     try { file.file.Delete(); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log.Write($"Cached image still in use or inaccessible: {file.file.FullName}", ex); }
                 }
-            foreach (var partial in new DirectoryInfo(CacheDirectory).GetFiles("*.png.partial").Where(f => f.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-1)))
-            {
-                try
-                {
+            foreach (var partial in new DirectoryInfo(CacheDirectory).GetFiles("*.png.partial").Where(f => f.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-1))) {
+                try {
                     using (var lease = new FileStream(partial.FullName, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
                     partial.Delete();
                 }
@@ -251,8 +217,7 @@ public sealed class CaptureService : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log.Write("Cache cleanup failed.", ex); }
     }
 
-    public void Dispose()
-    {
+    public void Dispose() {
         if (disposed) return;
         disposed = true;
         browser.Dispose();
@@ -264,16 +229,12 @@ public sealed class CaptureService : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log.Write($"Profile cleanup deferred: {profilePath}", ex); }
     }
 
-    private void CleanupOldProfiles()
-    {
-        try
-        {
+    private void CleanupOldProfiles() {
+        try {
             string parent = Path.GetDirectoryName(profilePath)!;
-            foreach (var directory in new DirectoryInfo(parent).EnumerateDirectories())
-            {
+            foreach (var directory in new DirectoryInfo(parent).EnumerateDirectories()) {
                 if (!Guid.TryParseExact(directory.Name, "N", out _) || directory.CreationTimeUtc > DateTime.UtcNow.AddDays(-7)) continue;
-                try
-                {
+                try {
                     // An active session retains an exclusive lease, even when it runs for more than a week.
                     using (var lease = new FileStream(Path.Combine(directory.FullName, ".lease"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) { }
                     directory.Delete(true);

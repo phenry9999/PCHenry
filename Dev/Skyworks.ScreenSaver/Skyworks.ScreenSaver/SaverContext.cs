@@ -2,12 +2,12 @@ using Skyworks.ScreenSaver.Core;
 
 namespace Skyworks.ScreenSaver;
 
-internal sealed class SaverContext : ApplicationContext
-{
+internal sealed class SaverContext : ApplicationContext {
     private readonly List<ImageWindow> windows = [];
     private readonly ShuffledCycle<string> images = new(comparer: StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<ImageWindow, string> displayed = [];
     private readonly ShuffledCycle<string> webpages = new(comparer: StringComparer.OrdinalIgnoreCase);
+    private readonly ShuffledCycle<string> displayCycle = new(comparer: StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> pendingScreenshots = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FileStream> screenshotLeases = new(StringComparer.OrdinalIgnoreCase);
     private readonly SaverSettings settings;
@@ -27,13 +27,11 @@ internal sealed class SaverContext : ApplicationContext
     private bool closingAllowed;
     private string? fallbackPath;
 
-    public SaverContext(SaverSettings settings, DiagnosticLog log, nint previewParent = 0)
-    {
+    public SaverContext(SaverSettings settings, DiagnosticLog log, nint previewParent = 0) {
         this.settings = settings;
         this.log = log;
         this.previewParent = previewParent;
-        if (previewParent != 0)
-        {
+        if (previewParent != 0) {
             if (!NativeMethods.IsWindow(previewParent) || !NativeMethods.GetClientRect(previewParent, out var rect))
                 throw new ArgumentException("The preview parent is not a valid window.");
             var window = new ImageWindow(new Rectangle(0, 0, Math.Max(1, rect.Right), Math.Max(1, rect.Bottom)), true);
@@ -43,18 +41,15 @@ internal sealed class SaverContext : ApplicationContext
             NativeMethods.SetParent(window.Handle, previewParent);
             windows.Add(window);
         }
-        else
-        {
+        else {
             foreach (var screen in Screen.AllScreens)
                 windows.Add(new ImageWindow(screen.Bounds, false));
         }
         monitors = new MonitorRotation(windows.Count);
         captureViewport = new Size(windows.Max(w => w.ClientSize.Width), windows.Max(w => w.ClientSize.Height));
         LoadAssets();
-        foreach (var window in windows)
-        {
-            window.FormClosing += (_, e) =>
-            {
+        foreach (var window in windows) {
+            window.FormClosing += (_, e) => {
                 if (!closingAllowed) { e.Cancel = true; BeginExit(); }
             };
             window.Show();
@@ -62,18 +57,17 @@ internal sealed class SaverContext : ApplicationContext
         }
         // Assets always appear first, before cached screenshots or any browser initialization.
         string cache = Path.Combine(Path.GetTempPath(), "Skyworks.ScreenSaver", "Screenshots");
-        try
-        {
+        try {
             var cached = new List<string>();
             if (Directory.Exists(cache))
                 foreach (string path in Directory.GetFiles(cache, "*.png").OrderByDescending(File.GetLastWriteTimeUtc).Take(100).Reverse())
                     if (RetainScreenshot(path)) cached.Add(path);
             webpages.Replace(cached);
+            UpdateDisplayCycle();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log.Write("Cannot load previous screenshots.", ex); }
         rotationTimer.Interval = checked(settings.RefreshSeconds * 1000);
-        rotationTimer.Tick += (_, _) =>
-        {
+        rotationTimer.Tick += (_, _) => {
             int monitor = monitors.Next();
             ShowNextImage(windows[monitor]);
             ReleaseUnusedScreenshots();
@@ -82,35 +76,29 @@ internal sealed class SaverContext : ApplicationContext
         inputTimer.Tick += (_, _) => CheckInputOrParent();
         inputTimer.Start();
         for (int key = 1; key < previousKeys.Length; key++) previousKeys[key] = (NativeMethods.GetAsyncKeyState(key) & 0x8000) != 0;
-        if (previewParent == 0)
-        {
-            try
-            {
+        if (previewParent == 0) {
+            try {
                 capture = new CaptureService(log);
                 capture.CleanupCache(RetainedImages());
                 // Post until the message loop starts and the asset windows have painted.
                 windows[0].BeginInvoke(() => { if (!exiting) refresh = RefreshLoopAsync(); });
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
                 log.Write("Capture cache could not be initialized; local image rotation remains available.", ex);
             }
         }
     }
 
-    private void LoadAssets()
-    {
+    private void LoadAssets() {
         var loaded = EmbeddedAssets.Images;
         if (loaded.Count == 0) log.Write("No background images are embedded in this build; using the generated fallback.");
         // An original generated bitmap remains a local-file fallback even if all user images are invalid.
         string fallback = Path.Combine(Path.GetTempPath(), "Skyworks.ScreenSaver", $"fallback-{Guid.NewGuid():N}.png");
         fallbackPath = fallback;
-        try
-        {
+        try {
             Directory.CreateDirectory(Path.GetDirectoryName(fallback)!);
             using var bitmap = new Bitmap(1280, 720);
-            using (var graphics = Graphics.FromImage(bitmap))
-            {
+            using (var graphics = Graphics.FromImage(bitmap)) {
                 graphics.Clear(Color.FromArgb(9, 22, 42));
                 using var brush = new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(0, 0, 1280, 720),
                     Color.FromArgb(16, 55, 91), Color.FromArgb(7, 13, 28), 45f);
@@ -120,68 +108,55 @@ internal sealed class SaverContext : ApplicationContext
             }
             bitmap.Save(fallback, System.Drawing.Imaging.ImageFormat.Png);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.ExternalException)
-        { log.Write("Cannot store generated fallback image; existing assets will still be used.", ex); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.ExternalException) { log.Write("Cannot store generated fallback image; existing assets will still be used.", ex); }
         images.Replace(loaded);
+        UpdateDisplayCycle();
     }
 
-    private void ShowNextImage(ImageWindow window)
-    {
-        int webpageAttempts = webpages.Count;
-        while (webpageAttempts-- > 0 && webpages.TryNext(out string? screenshot))
-        {
-            if (TryDisplay(window, screenshot)) return;
-            webpages.Remove(screenshot);
-        }
-        int attempts = images.Count;
-        while (attempts-- > 0 && images.TryNext(out string? path))
-        {
+    private void ShowNextImage(ImageWindow window) {
+        int attempts = displayCycle.Count;
+        while (attempts-- > 0 && displayCycle.TryNext(out string? path)) {
             if (TryDisplay(window, path)) return;
+            displayCycle.Remove(path);
             images.Remove(path);
+            webpages.Remove(path);
         }
         if (fallbackPath is not null && File.Exists(fallbackPath)) TryDisplay(window, fallbackPath);
     }
 
-    private bool TryDisplay(ImageWindow window, string path)
-    {
-        try
-        {
+    private void UpdateDisplayCycle() => displayCycle.Replace(images.Items.Concat(webpages.Items));
+
+    private bool TryDisplay(ImageWindow window, string path) {
+        try {
             window.ShowImage(path);
             displayed[window] = path;
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or OutOfMemoryException)
-        {
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or OutOfMemoryException) {
             log.Write($"Cannot display local image: {path}", ex);
             return false;
         }
     }
 
-    private async Task RefreshLoopAsync(Func<LinkLoadResult>? loadLinks = null)
-    {
+    private async Task RefreshLoopAsync(Func<LinkLoadResult>? loadLinks = null) {
         var token = cancellation.Token;
-        try
-        {
+        try {
             using var cadence = new PeriodicTimer(TimeSpan.FromSeconds(settings.RefreshSeconds));
-            do
-            {
-                try
-                {
+            do {
+                try {
                     const string links = "embedded Assets\\Links.json";
                     var parsed = (loadLinks ?? EmbeddedAssets.LoadLinks)();
                     foreach (var message in parsed.Diagnostics) log.Write($"{links}: {message}");
                     if (parsed.Urls.Count == 0) log.Write($"No valid webpage URLs in {links}; retaining local images.");
                     var successful = new List<string>();
                     var successfulDocuments = new HashSet<string>(StringComparer.Ordinal);
-                    foreach (var target in parsed.Targets)
-                    {
+                    foreach (var target in parsed.Targets) {
                         token.ThrowIfCancellationRequested();
                         // A common viewport avoids reserving a monitor while image rotation continues.
                         var page = await capture!.CaptureTargetAsync(target, captureViewport, TimeSpan.FromSeconds(settings.CaptureTimeoutSeconds), token);
                         if (page is null || token.IsCancellationRequested) continue;
                         string path = page.FilePath;
-                        if (!successfulDocuments.Add(page.DocumentUri.AbsoluteUri))
-                        {
+                        if (!successfulDocuments.Add(page.DocumentUri.AbsoluteUri)) {
                             try { File.Delete(path); }
                             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log.Write($"Duplicate successful screenshot cleanup failed: {path}", ex); }
                             continue;
@@ -193,19 +168,18 @@ internal sealed class SaverContext : ApplicationContext
                     token.ThrowIfCancellationRequested();
                     // Publish a completed batch atomically on the UI thread, then present its shuffled order.
                     webpages.Replace(successful);
+                    UpdateDisplayCycle();
                     pendingScreenshots.Clear();
                     if (webpages.Count > 0) ShowNextImage(windows[monitors.Next()]);
                     else log.Write("No HTTP 200 screenshots in this refresh; retaining displayed images and rotating Assets.");
                     ReleaseUnusedScreenshots();
-                    capture!.CleanupCache(RetainedImages());
+                    capture!.CleanupCache(RetainedImages(), Math.Max(parsed.Urls.Count, 1));
                 }
 
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
+                catch (Exception ex) when (ex is not OperationCanceledException) {
                     log.Write("Webpage refresh failed for embedded Assets\\Links.json; existing images remain available.", ex);
                 }
-                finally
-                {
+                finally {
                     pendingScreenshots.Clear();
                     ReleaseUnusedScreenshots();
                 }
@@ -214,10 +188,8 @@ internal sealed class SaverContext : ApplicationContext
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    private bool RetainScreenshot(string path)
-    {
-        try
-        {
+    private bool RetainScreenshot(string path) {
+        try {
             // Other saver instances may share this cache, but cannot delete this instance's retained images.
             screenshotLeases.Add(path, new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read));
             return true;
@@ -228,43 +200,36 @@ internal sealed class SaverContext : ApplicationContext
     private HashSet<string> RetainedImages() =>
         new(webpages.Items.Concat(displayed.Values).Concat(pendingScreenshots), StringComparer.OrdinalIgnoreCase);
 
-    private void ReleaseUnusedScreenshots()
-    {
+    private void ReleaseUnusedScreenshots() {
         var retained = RetainedImages();
-        foreach (string old in screenshotLeases.Keys.Where(p => !retained.Contains(p)).ToArray())
-        {
+        foreach (string old in screenshotLeases.Keys.Where(p => !retained.Contains(p)).ToArray()) {
             screenshotLeases[old].Dispose();
             screenshotLeases.Remove(old);
         }
     }
 
-    private void CheckInputOrParent()
-    {
-        if (previewParent != 0)
-        {
+    private void CheckInputOrParent() {
+        if (previewParent != 0) {
             if (!NativeMethods.IsWindow(previewParent)) { BeginExit(); return; }
             if (NativeMethods.GetClientRect(previewParent, out var rect))
                 windows[0].Bounds = new Rectangle(0, 0, Math.Max(1, rect.Right), Math.Max(1, rect.Bottom));
             return;
         }
-        if (DateTime.UtcNow - started < TimeSpan.FromSeconds(1))
-        {
+        if (DateTime.UtcNow - started < TimeSpan.FromSeconds(1)) {
             mouseOrigin = Cursor.Position;
             for (int key = 1; key < previousKeys.Length; key++) previousKeys[key] = (NativeMethods.GetAsyncKeyState(key) & 0x8000) != 0;
             return;
         }
         Point mouse = Cursor.Position;
         if (Math.Abs(mouse.X - mouseOrigin.X) > 10 || Math.Abs(mouse.Y - mouseOrigin.Y) > 10) { BeginExit(); return; }
-        for (int key = 1; key < previousKeys.Length; key++)
-        {
+        for (int key = 1; key < previousKeys.Length; key++) {
             bool down = (NativeMethods.GetAsyncKeyState(key) & 0x8000) != 0;
             if (down && !previousKeys[key]) { BeginExit(); return; }
             previousKeys[key] = down;
         }
     }
 
-    private async void BeginExit()
-    {
+    private async void BeginExit() {
         if (exiting) return;
         exiting = true;
         rotationTimer.Stop();
@@ -279,10 +244,8 @@ internal sealed class SaverContext : ApplicationContext
         ExitThread();
     }
 
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
+    protected override void Dispose(bool disposing) {
+        if (disposing) {
             rotationTimer.Dispose();
             inputTimer.Dispose();
             cancellation.Dispose();

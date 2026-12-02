@@ -3,5 +3,9 @@ Settings = & "C:\GitHub\PCHenry\Dev\Skyworks.ScreenSaver\publish\Skyworks.Screen
 SCR = & "C:\GitHub\PCHenry\Dev\Skyworks.ScreenSaver\publish\Skyworks.ScreenSaver.exe" /s
 SCR = & "C:\GitHub\PCHenry\Dev\Skyworks.ScreenSaver\publish\Skyworks.ScreenSaver.scr"
 
+
+
 deploy to Windows
-dotnet publish C:\GitHub\PCHenry\Dev\Skyworks.ScreenSaver\Skyworks.ScreenSaver\Skyworks.ScreenSaver.csproj -c Release -o C:\GitHub\PCHenry\Dev\Skyworks.ScreenSaver\publish
+Skyworks.ScreenSaver, right click and pulish
+or
+dotnet publish C:\GitHub\PCHenry\Dev\Skyworks.ScreenSaver\Skyworks.ScreenSaver\Skyworks.ScreenSaver.csproj -c Release -o C:\GitHub\PCHenry\Dev\Skyworks.ScreenSaver\publish -p:InstallScreenSaver=true
